@@ -1,0 +1,76 @@
+---
+- name: deploy project
+  hosts: localhost
+  connection: local
+  
+  vars:
+    docker_user: "myusername"
+    docker_pass: "mypassword"
+    git_repo: "https://github.com/wipefree/warhello.git"
+  
+  tasks:
+    - name: Create builder node
+      amazon.aws.ec2_instance:
+        region: us-east-1
+        key_name: myaws-key
+        instance_type: t2.micro
+        image_id: ami-0c55b159cbfafe1f0
+        network:
+          assign_public_ip: true
+      register: builder
+    
+    - name: configuration builder node  
+      shell: |
+        sleep 120 &&
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ builder.instances[0].public_ip_address }} "
+        sudo apt-get update &&
+        sudo apt-get install -y git maven &&
+        git clone {{ git_repo }} /tmp/prj &&
+        cd /tmp/prj &&
+        mvn package -DskipTests
+        "
+      args:
+        executable: /bin/bash
+
+    - name: wait for ready ending of building project
+      pause:
+        minutes: 3
+        prompt: "waiting for builder to complete image..."
+        
+    - name: Create product node
+      amazon.aws.ec2_instance:
+        region: us-east-1
+        key_name: myaws-key
+        instance_type: t2.micro
+        image_id: ami-0c55b159cbfafe1f0
+        network:
+          assign_public_ip: true
+      register: product
+    
+    - name: install and start tomcat10
+      shell: |
+        sleep 120 &&
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ product.instances[0].public_ip_address }} "
+        sudo apt-get update &&
+        sudo apt-get install -y tomcat10 &&
+        sudo systemctl start tomcat10
+        "
+      args:
+        executable: /bin/bash
+        
+    - name: copy WAR from builder to product
+      shell: |
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ builder.instances[0].public_ip_address }} "
+        rsync /tmp/prj/target/*.war ubuntu@{{ product.instances[0].public_ip_address }}:/var/lib/tomcat10/webapps
+        "
+      args:
+        executable: /bin/bash
+
+    - name: restart tomcat10
+      shell: |
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ product.instances[0].public_ip_address }} "
+        sudo systemctl restart tomcat10
+        "        
+      args:
+        executable: /bin/bash
+...

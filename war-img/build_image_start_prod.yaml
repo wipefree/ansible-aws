@@ -1,0 +1,66 @@
+---
+- name: Builder node
+  hosts: localhost
+  connection: local
+  
+  vars:
+    docker_user: "myusername"
+    docker_pass: "mypassword"
+    img_name: "warhello_v1"
+    git_repo: "https://github.com/wipefree/warhello.git"
+  
+  tasks:
+    - name: Create builder node
+      amazon.aws.ec2_instance:
+        region: us-east-1
+        key_name: myaws-key
+        instance_type: t2.micro
+        image_id: ami-0c55b159cbfafe1f0
+        network:
+          assign_public_ip: true
+      register: builder
+    
+    - name: configuration builder node  
+      shell: |
+        sleep 120 &&
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ builder.instances[0].public_ip_address }} "
+        sudo apt-get update &&
+        sudo apt-get install -y git maven docker.io &&
+        sudo systemctl start docker &&
+        git clone {{ git_repo }} /tmp/prj &&
+        cd /tmp/prj &&
+        mvn package -DskipTests &&
+        docker build -f Dockerfile.builder -t {{ docker_user }}/{{ img_name }} . &&
+        docker login -u {{ docker_user }} -p {{ docker_pass }} &&
+        docker push {{ docker_user }}/{{ img_name }}
+        "
+      args:
+        executable: /bin/bash
+
+    - name: wait for ready ending of building project
+      pause:
+        minutes: 3
+        prompt: "waiting for builder to complete image..."
+        
+    - name: Create product node
+      amazon.aws.ec2_instance:
+        region: us-east-1
+        key_name: myaws-key
+        instance_type: t2.micro
+        image_id: ami-0c55b159cbfafe1f0
+        network:
+          assign_public_ip: true
+      register: product
+    
+    - name: start deploy from maked image    
+      shell: |
+        sleep 120 &&
+        ssh -o StrictHostKeyChecking=no -i ~/.ssh/myaws-key.pem ubuntu@{{ product.instances[0].public_ip_address }} "
+        sudo apt-get update &&
+        sudo apt-get install -y docker.io &&
+        sudo systemctl start docker && 
+        docker run -d -p 8080:8080 {{ docker_user }}/{{ img_name }}
+        "
+      args:
+        executable: /bin/bash
+...
